@@ -1,4 +1,5 @@
 import logging
+import random
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -47,7 +48,18 @@ class Assistant(Agent):
 
         logger.info(f"Looking up weather for {location}")
 
-        return "sunny with a temperature of 70 degrees."
+        weather_forecasts = [
+            "sunny with a temperature of 72 degrees",
+            "partly cloudy with a temperature of 68 degrees and light winds",
+            "rainy with a temperature of 65 degrees and moderate rainfall",
+            "overcast with a temperature of 70 degrees and high humidity",
+            "clear skies with a temperature of 75 degrees and gentle breeze",
+            "foggy with a temperature of 63 degrees and low visibility",
+            "thunderstorms with a temperature of 69 degrees and heavy rain",
+            "partly sunny with a temperature of 71 degrees and scattered clouds"
+        ]
+
+        return random.choice(weather_forecasts)
 
 
 def prewarm(proc: JobProcess):
