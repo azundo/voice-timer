@@ -50,6 +50,32 @@ class Timer:
         elapsed = time.time() - self.start_time
         remaining = max(0, self.duration - elapsed)
         return int(remaining)
+    
+    def remaining_time_formatted(self) -> str:
+        """Return remaining time in natural language format."""
+        seconds = self.remaining_seconds()
+        
+        if seconds <= 0:
+            return "expired"
+        
+        hours = seconds // 3600
+        minutes = (seconds % 3600) // 60
+        remaining_seconds = seconds % 60
+        
+        parts = []
+        if hours > 0:
+            parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+        if minutes > 0:
+            parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
+        if remaining_seconds > 0 or not parts:  # Include seconds if no other units or if there are remaining seconds
+            parts.append(f"{remaining_seconds} second{'s' if remaining_seconds != 1 else ''}")
+        
+        if len(parts) == 1:
+            return parts[0]
+        elif len(parts) == 2:
+            return f"{parts[0]} and {parts[1]}"
+        else:
+            return f"{', '.join(parts[:-1])}, and {parts[-1]}"
 
 
 class Assistant(Agent):
@@ -238,23 +264,23 @@ class Assistant(Agent):
         if not timer:
             return "Timer not found"
         
-        remaining = timer.remaining_seconds()
-        if remaining <= 0:
+        remaining_formatted = timer.remaining_time_formatted()
+        if remaining_formatted == "expired":
             return "Timer has expired"
         
         if timer.name:
-            return f"Timer '{timer.name}' has {remaining} seconds remaining"
+            return f"Timer '{timer.name}' has {remaining_formatted} remaining"
         else:
-            return f"Timer has {remaining} seconds remaining"
+            return f"Timer has {remaining_formatted} remaining"
     
     def get_timer_status_by_name(self, name: str) -> str:
         """Get the remaining time for a timer by name."""
         for timer in self._active_timers.values():
             if timer.name.lower() == name.lower():
-                remaining = timer.remaining_seconds()
-                if remaining <= 0:
+                remaining_formatted = timer.remaining_time_formatted()
+                if remaining_formatted == "expired":
                     return f"Timer '{timer.name}' has expired"
-                return f"Timer '{timer.name}' has {remaining} seconds remaining"
+                return f"Timer '{timer.name}' has {remaining_formatted} remaining"
         
         return f"No active timer found with name '{name}'"
 
