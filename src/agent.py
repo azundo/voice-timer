@@ -100,19 +100,23 @@ class Assistant(Agent):
         logger.info(f"Checking timer status for name: '{name}'")
         
         if name:
-            return self.get_timer_status_by_name(name)
+            context.session.say(self.get_timer_status_by_name(name), add_to_chat_ctx=False)
+            return
         else:
             # If no name provided, check for any active timers
             active_timers = self._active_timers
             if not active_timers:
-                return "No active timers"
+                context.session.say("No active timers.", add_to_chat_ctx=False)
+                return
             
             if len(active_timers) == 1:
                 timer = next(iter(active_timers.values()))
                 if timer.name:
-                    return self.get_timer_status_by_name(timer.name)
+                    context.session.say(self.get_timer_status_by_name(timer.name), add_to_chat_ctx=False)
+                    return
                 else:
-                    return self.get_timer_status(timer.id)
+                    context.session.say(self.get_timer_status(timer.id), add_to_chat_ctx=False)
+                    return
             else:
                 # Multiple timers, list them all
                 status_list = []
@@ -127,9 +131,10 @@ class Assistant(Agent):
                             status_list.append(status.replace("Timer has ", "Unnamed timer: "))
                 
                 if not status_list:
-                    return "All timers have expired"
+                    context.session.say("All timers have expired.")
+                    return
                 
-                return "Active timers: " + ", ".join(status_list)
+                context.session.say("Active timers: " + ", ".join(status_list))
 
     @function_tool
     async def set_timer(self, context: RunContext, duration_seconds: int, name: str = ""):
@@ -172,14 +177,14 @@ class Assistant(Agent):
         self._active_timers.pop(timer_id, None)
         
         if timer.name:
-            message = f"The {timer.name} timer is up"
+            message = f"The {timer.name} timer is up."
         else:
-            message = "The timer is up"
+            message = "The timer is up."
         
         logger.info(f"Timer expired: {message}")
         
         # Generate a reply through the agent session
-        session.generate_reply(instructions=f"Please repeat exactly this message and no more: '{message}'")
+        session.say(message, add_to_chat_ctx=False)
     
     def get_active_timers(self) -> Dict[str, Timer]:
         """Return a copy of all active timers."""
