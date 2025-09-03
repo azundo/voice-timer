@@ -27,14 +27,13 @@ load_dotenv(".env.local")
 
 
 class Assistant(Agent):
-    def __init__(self, session: AgentSession) -> None:
+    def __init__(self) -> None:
         super().__init__(
             instructions="""You are a helpful voice AI assistant.
             You eagerly assist users with their questions by providing information from your extensive knowledge.
             Your responses are concise, to the point, and without any complex formatting or punctuation including emojis, asterisks, or other symbols.
             You are curious, friendly, and have a sense of humor.""",
         )
-        self._session = session
 
     # all functions annotated with @function_tool will be passed to the LLM when this
     # agent is active
@@ -81,14 +80,14 @@ class Assistant(Agent):
             return "Timer duration cannot exceed 24 hours."
         
         # Start the timer in the background
-        asyncio.create_task(self._timer_task(duration_seconds, name))
+        asyncio.create_task(self._timer_task(duration_seconds, name, context.session))
         
         if name:
             return f"Timer '{name}' set for {duration_seconds} seconds."
         else:
             return f"Timer set for {duration_seconds} seconds."
     
-    async def _timer_task(self, duration_seconds: int, name: str):
+    async def _timer_task(self, duration_seconds: int, name: str, session: AgentSession):
         """Background task that waits for the timer duration and then announces completion."""
         await asyncio.sleep(duration_seconds)
         
@@ -100,7 +99,7 @@ class Assistant(Agent):
         logger.info(f"Timer expired: {message}")
         
         # Generate a reply through the agent session
-        self._session.generate_reply(instructions=f"Say exactly: '{message}'")
+        session.generate_reply(instructions=f"Say exactly: '{message}'")
 
 
 def prewarm(proc: JobProcess):
@@ -172,7 +171,7 @@ async def entrypoint(ctx: JobContext):
 
     # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
-        agent=Assistant(session),
+        agent=Assistant(),
         room=ctx.room,
         room_input_options=RoomInputOptions(
             # LiveKit Cloud enhanced noise cancellation
