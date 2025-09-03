@@ -137,6 +137,45 @@ class Assistant(Agent):
                 context.session.say("Active timers: " + ", ".join(status_list))
 
     @function_tool
+    async def cancel_timer(self, context: RunContext, name: str = ""):
+        """Cancel a timer by name or cancel the only active timer if no name provided.
+
+        Args:
+            name: The name of the timer to cancel. If empty and only one timer exists, cancels that timer.
+        """
+        
+        logger.info(f"Cancelling timer with name: '{name}'")
+        
+        if name:
+            # Find timer by name
+            timer_to_cancel = None
+            for timer_id, timer in self._active_timers.items():
+                if timer.name.lower() == name.lower():
+                    timer_to_cancel = (timer_id, timer)
+                    break
+            
+            if timer_to_cancel:
+                timer_id, timer = timer_to_cancel
+                self._active_timers.pop(timer_id)
+                context.session.say(f"Cancelled timer '{timer.name}'.", add_to_chat_ctx=False)
+            else:
+                context.session.say(f"No active timer found with name '{name}'.", add_to_chat_ctx=False)
+        else:
+            # No name provided - cancel if only one timer
+            active_timers = self._active_timers
+            if not active_timers:
+                context.session.say("No active timers to cancel.", add_to_chat_ctx=False)
+            elif len(active_timers) == 1:
+                timer_id, timer = next(iter(active_timers.items()))
+                self._active_timers.pop(timer_id)
+                if timer.name:
+                    context.session.say(f"Cancelled timer '{timer.name}'.", add_to_chat_ctx=False)
+                else:
+                    context.session.say("Cancelled timer.", add_to_chat_ctx=False)
+            else:
+                context.session.say("Multiple timers active. Please specify which timer to cancel.", add_to_chat_ctx=False)
+
+    @function_tool
     async def set_timer(self, context: RunContext, duration_seconds: int, name: str = ""):
         """Set a timer for the specified duration in seconds.
 
@@ -173,8 +212,11 @@ class Assistant(Agent):
         
         await asyncio.sleep(timer.duration)
         
-        # Remove timer from active timers
-        self._active_timers.pop(timer_id, None)
+        # Check if timer still exists (wasn't cancelled) and remove it
+        timer = self._active_timers.pop(timer_id, None)
+        if not timer:
+            # Timer was cancelled while we were sleeping
+            return
         
         if timer.name:
             message = f"The {timer.name} timer is up."
