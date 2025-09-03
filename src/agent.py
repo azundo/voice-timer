@@ -1,6 +1,10 @@
 import asyncio
 import logging
 import random
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Dict
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -26,6 +30,28 @@ logger = logging.getLogger("agent")
 load_dotenv(".env.local")
 
 
+@dataclass
+class Timer:
+    id: str
+    name: str
+    start_time: float
+    duration: int
+    
+    @classmethod
+    def create(cls, name: str, duration: int) -> 'Timer':
+        return cls(
+            id=str(uuid.uuid4())[:8],
+            name=name,
+            start_time=time.time(),
+            duration=duration
+        )
+    
+    def remaining_seconds(self) -> int:
+        elapsed = time.time() - self.start_time
+        remaining = max(0, self.duration - elapsed)
+        return int(remaining)
+
+
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(
@@ -34,6 +60,7 @@ class Assistant(Agent):
             Your responses are concise, to the point, and without any complex formatting or punctuation including emojis, asterisks, or other symbols.
             You are curious, friendly, and have a sense of humor.""",
         )
+        self._active_timers: Dict[str, Timer] = {}
 
     # all functions annotated with @function_tool will be passed to the LLM when this
     # agent is active
@@ -63,6 +90,48 @@ class Assistant(Agent):
         return random.choice(weather_forecasts)
 
     @function_tool
+    async def check_timer(self, context: RunContext, name: str = ""):
+        """Check the remaining time on a timer.
+
+        Args:
+            name: The name of the timer to check. If empty, will report on unnamed timer or provide general status.
+        """
+        
+        logger.info(f"Checking timer status for name: '{name}'")
+        
+        if name:
+            return self.get_timer_status_by_name(name)
+        else:
+            # If no name provided, check for any active timers
+            active_timers = self._active_timers
+            if not active_timers:
+                return "No active timers"
+            
+            if len(active_timers) == 1:
+                timer = next(iter(active_timers.values()))
+                if timer.name:
+                    return self.get_timer_status_by_name(timer.name)
+                else:
+                    return self.get_timer_status(timer.id)
+            else:
+                # Multiple timers, list them all
+                status_list = []
+                for timer in active_timers.values():
+                    remaining = timer.remaining_seconds()
+                    if remaining > 0:
+                        if timer.name:
+                            status = self.get_timer_status_by_name(timer.name)
+                            status_list.append(status.replace("Timer ", "").replace(" has ", ": "))
+                        else:
+                            status = self.get_timer_status(timer.id)
+                            status_list.append(status.replace("Timer has ", "Unnamed timer: "))
+                
+                if not status_list:
+                    return "All timers have expired"
+                
+                return "Active timers: " + ", ".join(status_list)
+
+    @function_tool
     async def set_timer(self, context: RunContext, duration_seconds: int, name: str = ""):
         """Set a timer for the specified duration in seconds.
 
@@ -79,20 +148,31 @@ class Assistant(Agent):
         if duration_seconds > 86400:  # 24 hours
             return "Timer duration cannot exceed 24 hours."
         
+        # Create and track the timer
+        timer = Timer.create(name, duration_seconds)
+        self._active_timers[timer.id] = timer
+        
         # Start the timer in the background
-        asyncio.create_task(self._timer_task(duration_seconds, name, context.session))
+        asyncio.create_task(self._timer_task(timer.id, context.session))
         
         if name:
             return f"Timer '{name}' set for {duration_seconds} seconds."
         else:
             return f"Timer set for {duration_seconds} seconds."
     
-    async def _timer_task(self, duration_seconds: int, name: str, session: AgentSession):
+    async def _timer_task(self, timer_id: str, session: AgentSession):
         """Background task that waits for the timer duration and then announces completion."""
-        await asyncio.sleep(duration_seconds)
+        timer = self._active_timers.get(timer_id)
+        if not timer:
+            return
         
-        if name:
-            message = f"The {name} timer is up"
+        await asyncio.sleep(timer.duration)
+        
+        # Remove timer from active timers
+        self._active_timers.pop(timer_id, None)
+        
+        if timer.name:
+            message = f"The {timer.name} timer is up"
         else:
             message = "The timer is up"
         
@@ -100,6 +180,36 @@ class Assistant(Agent):
         
         # Generate a reply through the agent session
         session.generate_reply(instructions=f"Say exactly: '{message}'")
+    
+    def get_active_timers(self) -> Dict[str, Timer]:
+        """Return a copy of all active timers."""
+        return self._active_timers.copy()
+    
+    def get_timer_status(self, timer_id: str) -> str:
+        """Get the remaining time for a specific timer."""
+        timer = self._active_timers.get(timer_id)
+        if not timer:
+            return "Timer not found"
+        
+        remaining = timer.remaining_seconds()
+        if remaining <= 0:
+            return "Timer has expired"
+        
+        if timer.name:
+            return f"Timer '{timer.name}' has {remaining} seconds remaining"
+        else:
+            return f"Timer has {remaining} seconds remaining"
+    
+    def get_timer_status_by_name(self, name: str) -> str:
+        """Get the remaining time for a timer by name."""
+        for timer in self._active_timers.values():
+            if timer.name.lower() == name.lower():
+                remaining = timer.remaining_seconds()
+                if remaining <= 0:
+                    return f"Timer '{timer.name}' has expired"
+                return f"Timer '{timer.name}' has {remaining} seconds remaining"
+        
+        return f"No active timer found with name '{name}'"
 
 
 def prewarm(proc: JobProcess):
