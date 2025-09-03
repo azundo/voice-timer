@@ -55,10 +55,9 @@ class Timer:
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(
-            instructions="""You are a helpful voice AI assistant.
-            You eagerly assist users with their questions by providing information from your extensive knowledge.
-            Your responses are concise, to the point, and without any complex formatting or punctuation including emojis, asterisks, or other symbols.
-            You are curious, friendly, and have a sense of humor.""",
+            instructions="""You are a voice assistant. Answer questions directly and briefly.
+            Do not suggest additional actions or mention capabilities unless specifically asked.
+            Keep responses short and to the point.""",
         )
         self._active_timers: Dict[str, Timer] = {}
 
