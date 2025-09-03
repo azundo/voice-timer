@@ -178,7 +178,7 @@ class Assistant(Agent):
         logger.info(f"Timer expired: {message}")
         
         # Generate a reply through the agent session
-        session.generate_reply(instructions=f"Say exactly: '{message}'")
+        session.generate_reply(instructions=f"Please repeat exactly this message and no more: '{message}'")
     
     def get_active_timers(self) -> Dict[str, Timer]:
         """Return a copy of all active timers."""
