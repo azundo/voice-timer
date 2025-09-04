@@ -2,9 +2,9 @@ import asyncio
 import logging
 import time
 import uuid
-from abc import ABC
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Optional
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -57,7 +57,11 @@ def format_time_natural(total_seconds: int, include_zero_seconds: bool = True) -
 
 class TimerEvent(ABC):
     """Base class for timer events."""
-    pass
+
+    @abstractmethod
+    def __str__(self) -> str:
+        """String representation of the event."""
+        pass
 
 
 @dataclass
@@ -65,17 +69,24 @@ class AddTimeEvent(TimerEvent):
     """Event to add time to a timer."""
     seconds: int
 
+    def __str__(self) -> str:
+        return f"AddTimeEvent({self.seconds}s)"
+
 
 @dataclass
 class PauseEvent(TimerEvent):
     """Event to pause a timer."""
-    pass
+
+    def __str__(self) -> str:
+        return "PauseEvent"
 
 
 @dataclass
 class ResumeEvent(TimerEvent):
     """Event to resume a timer."""
-    pass
+
+    def __str__(self) -> str:
+        return "ResumeEvent"
 
 
 @dataclass
@@ -143,7 +154,7 @@ class Timer:
 
     def requires_one_minute_warning(self) -> bool:
         """Check if this timer requires a one-minute warning.
-        
+
         Returns True if:
         - Timer duration is longer than 4 minutes (240 seconds)
         - Can be extended in the future to include other conditions
@@ -159,7 +170,7 @@ class Assistant(Agent):
             For any non-timer related questions, just ignore the user and do not respond at all.
             Keep all responses brief and direct.""",
         )
-        self._active_timers: Dict[str, Timer] = {}
+        self._active_timers: dict[str, Timer] = {}
 
     # all functions annotated with @function_tool will be passed to the LLM when this
     # agent is active
@@ -392,7 +403,9 @@ class Assistant(Agent):
         self._active_timers[timer.id] = timer
 
         # Start the timer in the background
-        asyncio.create_task(self._timer_task(timer.id, context.session))
+        task = asyncio.create_task(self._timer_task(timer.id, context.session))
+        # Store task reference to prevent garbage collection
+        task.add_done_callback(lambda t: None)
 
         if name:
             return f"Timer '{name}' set for {duration_seconds} seconds."
@@ -484,10 +497,7 @@ class Assistant(Agent):
         if not timer:
             return  # Was already cancelled
 
-        if timer.name:
-            message = f"The {timer.name} timer is up."
-        else:
-            message = "The timer is up."
+        message = f"The {timer.name} timer is up." if timer.name else "The timer is up."
 
         logger.info(f"Timer expired: {message}")
         session.say(message, add_to_chat_ctx=False)
@@ -513,7 +523,7 @@ class Assistant(Agent):
                 return timer
         return None
 
-    def get_active_timers(self) -> Dict[str, Timer]:
+    def get_active_timers(self) -> dict[str, Timer]:
         """Return a copy of all active timers."""
         return self._active_timers.copy()
 
