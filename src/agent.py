@@ -31,6 +31,31 @@ logger = logging.getLogger("agent")
 load_dotenv(".env.local")
 
 
+def format_time_natural(total_seconds: int, include_zero_seconds: bool = True) -> str:
+    """Format seconds in natural language (e.g., '5 minutes and 30 seconds')."""
+    if total_seconds <= 0:
+        return "expired" if not include_zero_seconds else "0 seconds"
+    
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
+    seconds = total_seconds % 60
+    
+    parts = []
+    if hours > 0:
+        parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+    if minutes > 0:
+        parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
+    if seconds > 0 or (not parts and include_zero_seconds):
+        parts.append(f"{seconds} second{'s' if seconds != 1 else ''}")
+    
+    if len(parts) == 1:
+        return parts[0]
+    elif len(parts) == 2:
+        return f"{parts[0]} and {parts[1]}"
+    else:
+        return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
+
 class TimerEvent(ABC):
     """Base class for timer events."""
     pass
@@ -90,29 +115,7 @@ class Timer:
     
     def remaining_time_formatted(self) -> str:
         """Return remaining time in natural language format."""
-        seconds = self.remaining_seconds()
-        
-        if seconds <= 0:
-            return "expired"
-        
-        hours = seconds // 3600
-        minutes = (seconds % 3600) // 60
-        remaining_seconds = seconds % 60
-        
-        parts = []
-        if hours > 0:
-            parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-        if minutes > 0:
-            parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-        if remaining_seconds > 0 or not parts:  # Include seconds if no other units or if there are remaining seconds
-            parts.append(f"{remaining_seconds} second{'s' if remaining_seconds != 1 else ''}")
-        
-        if len(parts) == 1:
-            return parts[0]
-        elif len(parts) == 2:
-            return f"{parts[0]} and {parts[1]}"
-        else:
-            return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+        return format_time_natural(self.remaining_seconds(), include_zero_seconds=False)
     
     async def send_event(self, event: TimerEvent):
         """Send an event to this timer."""
@@ -148,30 +151,6 @@ class Assistant(Agent):
 
     # all functions annotated with @function_tool will be passed to the LLM when this
     # agent is active
-    @function_tool
-    async def lookup_weather(self, context: RunContext, location: str):
-        """Use this tool to look up current weather information in the given location.
-
-        If the location is not supported by the weather service, the tool will indicate this. You must tell the user the location's weather is unavailable.
-
-        Args:
-            location: The location to look up weather information for (e.g. city name)
-        """
-
-        logger.info(f"Looking up weather for {location}")
-
-        weather_forecasts = [
-            "sunny with a temperature of 72 degrees",
-            "partly cloudy with a temperature of 68 degrees and light winds",
-            "rainy with a temperature of 65 degrees and moderate rainfall",
-            "overcast with a temperature of 70 degrees and high humidity",
-            "clear skies with a temperature of 75 degrees and gentle breeze",
-            "foggy with a temperature of 63 degrees and low visibility",
-            "thunderstorms with a temperature of 69 degrees and heavy rain",
-            "partly sunny with a temperature of 71 degrees and scattered clouds"
-        ]
-
-        return random.choice(weather_forecasts)
 
     @function_tool
     async def check_timer(self, context: RunContext, name: str = ""):
@@ -232,16 +211,11 @@ class Assistant(Agent):
         
         if name:
             # Find timer by name
-            timer_to_cancel = None
-            for timer_id, timer in self._active_timers.items():
-                if timer.name.lower() == name.lower():
-                    timer_to_cancel = (timer_id, timer)
-                    break
+            timer_to_cancel = self._find_timer_by_name(name)
             
             if timer_to_cancel:
-                timer_id, timer = timer_to_cancel
-                self._active_timers.pop(timer_id)
-                context.session.say(f"Cancelled timer '{timer.name}'.", add_to_chat_ctx=False)
+                self._active_timers.pop(timer_to_cancel.id)
+                context.session.say(f"Cancelled timer '{timer_to_cancel.name}'.", add_to_chat_ctx=False)
             else:
                 context.session.say(f"No active timer found with name '{name}'.", add_to_chat_ctx=False)
         else:
@@ -271,11 +245,7 @@ class Assistant(Agent):
         
         if name:
             # Find timer by name
-            timer_to_pause = None
-            for timer_id, timer in self._active_timers.items():
-                if timer.name.lower() == name.lower():
-                    timer_to_pause = timer
-                    break
+            timer_to_pause = self._find_timer_by_name(name)
             
             if timer_to_pause:
                 if timer_to_pause.paused:
@@ -318,11 +288,7 @@ class Assistant(Agent):
         
         if name:
             # Find timer by name
-            timer_to_resume = None
-            for timer_id, timer in self._active_timers.items():
-                if timer.name.lower() == name.lower():
-                    timer_to_resume = timer
-                    break
+            timer_to_resume = self._find_timer_by_name(name)
             
             if timer_to_resume:
                 if not timer_to_resume.paused:
@@ -364,11 +330,7 @@ class Assistant(Agent):
         
         if name:
             # Find timer by name
-            timer_to_modify = None
-            for timer_id, timer in self._active_timers.items():
-                if timer.name.lower() == name.lower():
-                    timer_to_modify = timer
-                    break
+            timer_to_modify = self._find_timer_by_name(name)
             
             if timer_to_modify:
                 await timer_to_modify.send_event(AddTimeEvent(additional_seconds))
@@ -394,34 +356,7 @@ class Assistant(Agent):
     
     def _format_seconds_for_speech(self, seconds: int) -> str:
         """Format seconds for natural speech (e.g., '5 minutes' instead of '300 seconds')."""
-        if seconds < 60:
-            return f"{seconds} second{'s' if seconds != 1 else ''}"
-        elif seconds < 3600:
-            minutes = seconds // 60
-            remaining_seconds = seconds % 60
-            if remaining_seconds == 0:
-                return f"{minutes} minute{'s' if minutes != 1 else ''}"
-            else:
-                return f"{minutes} minute{'s' if minutes != 1 else ''} and {remaining_seconds} second{'s' if remaining_seconds != 1 else ''}"
-        else:
-            hours = seconds // 3600
-            remaining_minutes = (seconds % 3600) // 60
-            remaining_seconds = seconds % 60
-            
-            parts = []
-            if hours > 0:
-                parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-            if remaining_minutes > 0:
-                parts.append(f"{remaining_minutes} minute{'s' if remaining_minutes != 1 else ''}")
-            if remaining_seconds > 0:
-                parts.append(f"{remaining_seconds} second{'s' if remaining_seconds != 1 else ''}")
-            
-            if len(parts) == 1:
-                return parts[0]
-            elif len(parts) == 2:
-                return f"{parts[0]} and {parts[1]}"
-            else:
-                return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+        return format_time_natural(seconds, include_zero_seconds=True)
 
     @function_tool
     async def set_timer(self, context: RunContext, duration_seconds: int, name: str = ""):
@@ -525,6 +460,13 @@ class Assistant(Agent):
         else:
             logger.warning(f"Unknown event type: {type(event)}")
     
+    def _find_timer_by_name(self, name: str) -> Optional[Timer]:
+        """Find a timer by name (case-insensitive)."""
+        for timer in self._active_timers.values():
+            if timer.name.lower() == name.lower():
+                return timer
+        return None
+    
     def get_active_timers(self) -> Dict[str, Timer]:
         """Return a copy of all active timers."""
         return self._active_timers.copy()
@@ -552,18 +494,18 @@ class Assistant(Agent):
     
     def get_timer_status_by_name(self, name: str) -> str:
         """Get the remaining time for a timer by name."""
-        for timer in self._active_timers.values():
-            if timer.name.lower() == name.lower():
-                remaining_formatted = timer.remaining_time_formatted()
-                if remaining_formatted == "expired":
-                    return f"Timer '{timer.name}' has expired"
-                
-                if timer.paused:
-                    return f"Timer '{timer.name}' is paused with {remaining_formatted} remaining"
-                else:
-                    return f"Timer '{timer.name}' has {remaining_formatted} remaining"
+        timer = self._find_timer_by_name(name)
+        if not timer:
+            return f"No active timer found with name '{name}'"
+            
+        remaining_formatted = timer.remaining_time_formatted()
+        if remaining_formatted == "expired":
+            return f"Timer '{timer.name}' has expired"
         
-        return f"No active timer found with name '{name}'"
+        if timer.paused:
+            return f"Timer '{timer.name}' is paused with {remaining_formatted} remaining"
+        else:
+            return f"Timer '{timer.name}' has {remaining_formatted} remaining"
 
 
 def prewarm(proc: JobProcess):
