@@ -3,8 +3,9 @@ import logging
 import random
 import time
 import uuid
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Optional
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -30,12 +31,42 @@ logger = logging.getLogger("agent")
 load_dotenv(".env.local")
 
 
+class TimerEvent(ABC):
+    """Base class for timer events."""
+    pass
+
+
+@dataclass
+class AddTimeEvent(TimerEvent):
+    """Event to add time to a timer."""
+    seconds: int
+
+
+@dataclass
+class PauseEvent(TimerEvent):
+    """Event to pause a timer."""
+    pass
+
+
+@dataclass
+class ResumeEvent(TimerEvent):
+    """Event to resume a timer."""
+    pass
+
+
 @dataclass
 class Timer:
     id: str
     name: str
     start_time: float
     duration: int
+    paused: bool = False
+    pause_start_time: Optional[float] = None
+    total_pause_duration: float = 0.0
+    
+    def __post_init__(self):
+        """Initialize the event queue after dataclass creation."""
+        self.event_queue: asyncio.Queue[TimerEvent] = asyncio.Queue()
     
     @classmethod
     def create(cls, name: str, duration: int) -> 'Timer':
@@ -47,8 +78,14 @@ class Timer:
         )
     
     def remaining_seconds(self) -> int:
-        elapsed = time.time() - self.start_time
-        remaining = max(0, self.duration - elapsed)
+        if self.paused and self.pause_start_time:
+            # Timer is paused, calculate based on time when it was paused
+            elapsed_before_pause = self.pause_start_time - self.start_time - self.total_pause_duration
+            remaining = max(0, self.duration - elapsed_before_pause)
+        else:
+            # Timer is running, calculate based on current time
+            elapsed = time.time() - self.start_time - self.total_pause_duration
+            remaining = max(0, self.duration - elapsed)
         return int(remaining)
     
     def remaining_time_formatted(self) -> str:
@@ -76,6 +113,27 @@ class Timer:
             return f"{parts[0]} and {parts[1]}"
         else:
             return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+    
+    async def send_event(self, event: TimerEvent):
+        """Send an event to this timer."""
+        await self.event_queue.put(event)
+    
+    def pause(self):
+        """Pause the timer."""
+        if not self.paused:
+            self.paused = True
+            self.pause_start_time = time.time()
+    
+    def resume(self):
+        """Resume the timer."""
+        if self.paused and self.pause_start_time:
+            self.total_pause_duration += time.time() - self.pause_start_time
+            self.paused = False
+            self.pause_start_time = None
+    
+    def add_time(self, seconds: int):
+        """Add time to the timer."""
+        self.duration += seconds
 
 
 class Assistant(Agent):
@@ -202,6 +260,170 @@ class Assistant(Agent):
                 context.session.say("Multiple timers active. Please specify which timer to cancel.", add_to_chat_ctx=False)
 
     @function_tool
+    async def pause_timer(self, context: RunContext, name: str = ""):
+        """Pause a timer by name or pause the only active timer if no name provided.
+
+        Args:
+            name: The name of the timer to pause. If empty and only one timer exists, pauses that timer.
+        """
+        
+        logger.info(f"Pausing timer with name: '{name}'")
+        
+        if name:
+            # Find timer by name
+            timer_to_pause = None
+            for timer_id, timer in self._active_timers.items():
+                if timer.name.lower() == name.lower():
+                    timer_to_pause = timer
+                    break
+            
+            if timer_to_pause:
+                if timer_to_pause.paused:
+                    context.session.say(f"Timer '{timer_to_pause.name}' is already paused.", add_to_chat_ctx=False)
+                else:
+                    await timer_to_pause.send_event(PauseEvent())
+                    context.session.say(f"Paused timer '{timer_to_pause.name}'.", add_to_chat_ctx=False)
+            else:
+                context.session.say(f"No active timer found with name '{name}'.", add_to_chat_ctx=False)
+        else:
+            # No name provided - pause if only one timer
+            active_timers = self._active_timers
+            if not active_timers:
+                context.session.say("No active timers to pause.", add_to_chat_ctx=False)
+            elif len(active_timers) == 1:
+                timer = next(iter(active_timers.values()))
+                if timer.paused:
+                    if timer.name:
+                        context.session.say(f"Timer '{timer.name}' is already paused.", add_to_chat_ctx=False)
+                    else:
+                        context.session.say("Timer is already paused.", add_to_chat_ctx=False)
+                else:
+                    await timer.send_event(PauseEvent())
+                    if timer.name:
+                        context.session.say(f"Paused timer '{timer.name}'.", add_to_chat_ctx=False)
+                    else:
+                        context.session.say("Paused timer.", add_to_chat_ctx=False)
+            else:
+                context.session.say("Multiple timers active. Please specify which timer to pause.", add_to_chat_ctx=False)
+
+    @function_tool
+    async def resume_timer(self, context: RunContext, name: str = ""):
+        """Resume a paused timer by name or resume the only paused timer if no name provided.
+
+        Args:
+            name: The name of the timer to resume. If empty and only one paused timer exists, resumes that timer.
+        """
+        
+        logger.info(f"Resuming timer with name: '{name}'")
+        
+        if name:
+            # Find timer by name
+            timer_to_resume = None
+            for timer_id, timer in self._active_timers.items():
+                if timer.name.lower() == name.lower():
+                    timer_to_resume = timer
+                    break
+            
+            if timer_to_resume:
+                if not timer_to_resume.paused:
+                    context.session.say(f"Timer '{timer_to_resume.name}' is not paused.", add_to_chat_ctx=False)
+                else:
+                    await timer_to_resume.send_event(ResumeEvent())
+                    context.session.say(f"Resumed timer '{timer_to_resume.name}'.", add_to_chat_ctx=False)
+            else:
+                context.session.say(f"No active timer found with name '{name}'.", add_to_chat_ctx=False)
+        else:
+            # No name provided - find paused timers
+            paused_timers = [timer for timer in self._active_timers.values() if timer.paused]
+            if not paused_timers:
+                context.session.say("No paused timers to resume.", add_to_chat_ctx=False)
+            elif len(paused_timers) == 1:
+                timer = paused_timers[0]
+                await timer.send_event(ResumeEvent())
+                if timer.name:
+                    context.session.say(f"Resumed timer '{timer.name}'.", add_to_chat_ctx=False)
+                else:
+                    context.session.say("Resumed timer.", add_to_chat_ctx=False)
+            else:
+                context.session.say("Multiple paused timers. Please specify which timer to resume.", add_to_chat_ctx=False)
+
+    @function_tool
+    async def add_time_to_timer(self, context: RunContext, additional_seconds: int, name: str = ""):
+        """Add time to an existing timer.
+
+        Args:
+            additional_seconds: The number of seconds to add to the timer
+            name: The name of the timer to add time to. If empty and only one timer exists, adds time to that timer.
+        """
+        
+        logger.info(f"Adding {additional_seconds} seconds to timer with name: '{name}'")
+        
+        if additional_seconds <= 0:
+            context.session.say("Cannot add zero or negative time to a timer.", add_to_chat_ctx=False)
+            return
+        
+        if name:
+            # Find timer by name
+            timer_to_modify = None
+            for timer_id, timer in self._active_timers.items():
+                if timer.name.lower() == name.lower():
+                    timer_to_modify = timer
+                    break
+            
+            if timer_to_modify:
+                await timer_to_modify.send_event(AddTimeEvent(additional_seconds))
+                formatted_time = self._format_seconds_for_speech(additional_seconds)
+                context.session.say(f"Added {formatted_time} to timer '{timer_to_modify.name}'.", add_to_chat_ctx=False)
+            else:
+                context.session.say(f"No active timer found with name '{name}'.", add_to_chat_ctx=False)
+        else:
+            # No name provided - add time if only one timer
+            active_timers = self._active_timers
+            if not active_timers:
+                context.session.say("No active timers to add time to.", add_to_chat_ctx=False)
+            elif len(active_timers) == 1:
+                timer = next(iter(active_timers.values()))
+                await timer.send_event(AddTimeEvent(additional_seconds))
+                formatted_time = self._format_seconds_for_speech(additional_seconds)
+                if timer.name:
+                    context.session.say(f"Added {formatted_time} to timer '{timer.name}'.", add_to_chat_ctx=False)
+                else:
+                    context.session.say(f"Added {formatted_time} to timer.", add_to_chat_ctx=False)
+            else:
+                context.session.say("Multiple timers active. Please specify which timer to add time to.", add_to_chat_ctx=False)
+    
+    def _format_seconds_for_speech(self, seconds: int) -> str:
+        """Format seconds for natural speech (e.g., '5 minutes' instead of '300 seconds')."""
+        if seconds < 60:
+            return f"{seconds} second{'s' if seconds != 1 else ''}"
+        elif seconds < 3600:
+            minutes = seconds // 60
+            remaining_seconds = seconds % 60
+            if remaining_seconds == 0:
+                return f"{minutes} minute{'s' if minutes != 1 else ''}"
+            else:
+                return f"{minutes} minute{'s' if minutes != 1 else ''} and {remaining_seconds} second{'s' if remaining_seconds != 1 else ''}"
+        else:
+            hours = seconds // 3600
+            remaining_minutes = (seconds % 3600) // 60
+            remaining_seconds = seconds % 60
+            
+            parts = []
+            if hours > 0:
+                parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+            if remaining_minutes > 0:
+                parts.append(f"{remaining_minutes} minute{'s' if remaining_minutes != 1 else ''}")
+            if remaining_seconds > 0:
+                parts.append(f"{remaining_seconds} second{'s' if remaining_seconds != 1 else ''}")
+            
+            if len(parts) == 1:
+                return parts[0]
+            elif len(parts) == 2:
+                return f"{parts[0]} and {parts[1]}"
+            else:
+                return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
+    @function_tool
     async def set_timer(self, context: RunContext, duration_seconds: int, name: str = ""):
         """Set a timer for the specified duration in seconds.
 
@@ -231,28 +453,77 @@ class Assistant(Agent):
             return f"Timer set for {duration_seconds} seconds."
     
     async def _timer_task(self, timer_id: str, session: AgentSession):
-        """Background task that waits for the timer duration and then announces completion."""
+        """Event-driven timer task that handles pause, resume, and add-time events."""
         timer = self._active_timers.get(timer_id)
         if not timer:
             return
+            
+        logger.info(f"Starting timer task for {timer_id}")
         
-        await asyncio.sleep(timer.duration)
+        while True:
+            # Check if timer still exists (wasn't cancelled)
+            timer = self._active_timers.get(timer_id)
+            if not timer:
+                logger.info(f"Timer {timer_id} was cancelled")
+                return
+            
+            # If timer is paused, wait for events without timeout
+            if timer.paused:
+                logger.info(f"Timer {timer_id} is paused, waiting for events")
+                try:
+                    event = await timer.event_queue.get()
+                    await self._handle_timer_event(timer, event)
+                    continue
+                except Exception as e:
+                    logger.error(f"Error handling event for timer {timer_id}: {e}")
+                    continue
+            
+            # Timer is running, wait for remaining time or for an event
+            remaining_seconds = timer.remaining_seconds()
+            if remaining_seconds <= 0:
+                # Timer expired
+                break
+                
+            logger.debug(f"Timer {timer_id} waiting for {remaining_seconds}s or event")
+            
+            try:
+                # Wait for an event or timeout
+                event = await asyncio.wait_for(timer.event_queue.get(), timeout=remaining_seconds)
+                await self._handle_timer_event(timer, event)
+            except asyncio.TimeoutError:
+                # Timer expired naturally
+                logger.info(f"Timer {timer_id} expired naturally")
+                break
+            except Exception as e:
+                logger.error(f"Error in timer task for {timer_id}: {e}")
+                break
         
-        # Check if timer still exists (wasn't cancelled) and remove it
+        # Timer expired - remove from active timers and announce
         timer = self._active_timers.pop(timer_id, None)
         if not timer:
-            # Timer was cancelled while we were sleeping
-            return
-        
+            return  # Was already cancelled
+            
         if timer.name:
             message = f"The {timer.name} timer is up."
         else:
             message = "The timer is up."
         
         logger.info(f"Timer expired: {message}")
-        
-        # Generate a reply through the agent session
         session.say(message, add_to_chat_ctx=False)
+    
+    async def _handle_timer_event(self, timer: Timer, event: TimerEvent):
+        """Handle a timer event."""
+        if isinstance(event, PauseEvent):
+            logger.info(f"Pausing timer {timer.id}")
+            timer.pause()
+        elif isinstance(event, ResumeEvent):
+            logger.info(f"Resuming timer {timer.id}")
+            timer.resume()
+        elif isinstance(event, AddTimeEvent):
+            logger.info(f"Adding {event.seconds} seconds to timer {timer.id}")
+            timer.add_time(event.seconds)
+        else:
+            logger.warning(f"Unknown event type: {type(event)}")
     
     def get_active_timers(self) -> Dict[str, Timer]:
         """Return a copy of all active timers."""
@@ -268,10 +539,16 @@ class Assistant(Agent):
         if remaining_formatted == "expired":
             return "Timer has expired"
         
-        if timer.name:
-            return f"Timer '{timer.name}' has {remaining_formatted} remaining"
+        if timer.paused:
+            if timer.name:
+                return f"Timer '{timer.name}' is paused with {remaining_formatted} remaining"
+            else:
+                return f"Timer is paused with {remaining_formatted} remaining"
         else:
-            return f"Timer has {remaining_formatted} remaining"
+            if timer.name:
+                return f"Timer '{timer.name}' has {remaining_formatted} remaining"
+            else:
+                return f"Timer has {remaining_formatted} remaining"
     
     def get_timer_status_by_name(self, name: str) -> str:
         """Get the remaining time for a timer by name."""
@@ -280,7 +557,11 @@ class Assistant(Agent):
                 remaining_formatted = timer.remaining_time_formatted()
                 if remaining_formatted == "expired":
                     return f"Timer '{timer.name}' has expired"
-                return f"Timer '{timer.name}' has {remaining_formatted} remaining"
+                
+                if timer.paused:
+                    return f"Timer '{timer.name}' is paused with {remaining_formatted} remaining"
+                else:
+                    return f"Timer '{timer.name}' has {remaining_formatted} remaining"
         
         return f"No active timer found with name '{name}'"
 
